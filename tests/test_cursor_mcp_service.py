@@ -53,7 +53,7 @@ def test_lists_only_explicitly_shared_initiatives(tmp_path):
 def test_rejects_context_access_for_private_initiative(tmp_path):
     _initiative(tmp_path)
 
-    with pytest.raises(ValueError, match="not shared"):
+    with pytest.raises(ValueError, match="não compartilhada|not shared"):
         CursorMCPService(tmp_path).get_initiative_context("INT-001")
 
 
@@ -141,8 +141,98 @@ def test_prd_is_available_only_after_sharing(tmp_path):
     (path / "artifacts" / "prd.md").write_text("# PRD", encoding="utf-8")
     service = CursorMCPService(tmp_path)
 
-    with pytest.raises(ValueError, match="not shared"):
+    with pytest.raises(ValueError, match="não compartilhada|not shared"):
         service.get_prd("INT-001")
 
     _share(path)
     assert service.get_prd("INT-001") == "# PRD"
+
+
+def test_create_initiative_shares_by_default_and_messages_pt(tmp_path):
+    service = CursorMCPService(tmp_path)
+
+    created = service.create_initiative(
+        "Checkout Express",
+        initiative_id="INT-CHECKOUT",
+        context="Usuários abandonam o checkout.",
+    )
+
+    assert created["id"] == "INT-CHECKOUT"
+    assert created["shared"] is True
+    assert created["idioma"] == "pt-BR"
+    assert "português" in created["mensagem"].lower()
+    assert "INT-CHECKOUT" in [item["id"] for item in service.list_initiatives()]
+
+
+def test_share_initiative_makes_private_visible(tmp_path):
+    _initiative(tmp_path, "INT-PRIVATE")
+    service = CursorMCPService(tmp_path)
+
+    assert service.list_initiatives() == []
+    receipt = service.share_initiative("INT-PRIVATE")
+
+    assert receipt["initiative_access"] == "shared"
+    assert [item["id"] for item in service.list_initiatives()] == ["INT-PRIVATE"]
+
+
+def test_upsert_context_doc_writes_shared_initiative(tmp_path):
+    path = _initiative(tmp_path)
+    _share(path)
+    service = CursorMCPService(tmp_path)
+
+    receipt = service.upsert_context_doc(
+        "INT-001",
+        "entrevista-discovery",
+        "# Entrevista\n\nUsuários esperam demais.",
+    )
+
+    assert receipt["filename"] == "entrevista-discovery.md"
+    assert receipt["created"] is True
+    saved = path / "context" / "entrevista-discovery.md"
+    assert "esperam demais" in saved.read_text(encoding="utf-8")
+
+
+def test_upsert_context_doc_rejects_private_and_bad_filename(tmp_path):
+    _initiative(tmp_path)
+    service = CursorMCPService(tmp_path)
+
+    with pytest.raises(ValueError, match="não compartilhada"):
+        service.upsert_context_doc("INT-001", "a.md", "x")
+
+    path = _initiative(tmp_path, "INT-SHARED")
+    _share(path)
+    with pytest.raises(ValueError, match=r"\.md ou \.txt"):
+        service.upsert_context_doc("INT-SHARED", "notes.pdf", "x")
+
+
+def test_submit_prd_validation_versions_previous_and_saves(tmp_path):
+    path = _initiative(tmp_path)
+    _share(path)
+    artifacts = path / "artifacts"
+    artifacts.mkdir(parents=True, exist_ok=True)
+    (artifacts / "prd-validation.md").write_text(
+        "# Antigo\n\n**Nota Geral:** 6.0/10\n", encoding="utf-8"
+    )
+    service = CursorMCPService(tmp_path)
+
+    receipt = service.submit_prd_validation(
+        "INT-001",
+        "# Relatório de Validação de PRD\n\n**Nota Geral:** 7.5/10\n\n## Resumo\nOk.",
+    )
+
+    assert receipt["status"] == "saved"
+    assert receipt["status_label"] == "salvo"
+    assert receipt["score"] == 7.5
+    assert list(artifacts.glob("prd-validation-*.md"))
+
+
+def test_get_studio_urls_prefer_pm_studio_url(tmp_path, monkeypatch):
+    path = _initiative(tmp_path)
+    _share(path)
+    monkeypatch.setenv("PM_OS_PUBLIC_URL", "http://public.example")
+    monkeypatch.setenv("PM_STUDIO_URL", "http://studio.example")
+
+    urls = CursorMCPService(tmp_path).get_studio_urls("INT-001")
+
+    assert urls["base"] == "http://studio.example"
+    assert urls["validate"] == "http://studio.example/validate/INT-001"
